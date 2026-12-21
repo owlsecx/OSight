@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "osight"
+version = "1.0"
+description = "Endpoint visibility & SQL query engine — loads live endpoint data (processes, ports, users, connections, interfaces, env vars, open files, cron, startup items, kernel modules, ARP, DNS, sudoers) into an in-memory SQLite database and queries it with SQL; SQL shell, example queries, table browser, history and full snapshot export"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "GPL-3.0" }
+authors = [{ name = "khaled.s.haddad" }]
+dependencies = [
+    "psutil",
+]
+keywords = ["endpoint", "visibility", "sql", "sqlite", "forensics", "purple-team", "osquery", "psutil", "owlsec"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+    "Topic :: System :: Monitoring",
+]
+
+[project.urls]
+Homepage = "https://owlsec.org"
+
+[project.scripts]
+OSight = "osight.entry_point:main"
+
+[tool.setuptools]
+packages = ["osight"]

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OSight
+GenericName=Endpoint Visibility SQL Engine
+Comment=Endpoint visibility via SQL — processes, ports, users, files & offline self-test
+Exec=x-terminal-emulator -e bash -c "sudo /usr/bin/OSight; echo; read -n1 -p 'Press any key...'"
+Icon=/usr/share/icons/Owl.png
+Terminal=false
+Categories=OForensics;
+Keywords=OSight;owlsec;endpoint;sql;forensics;psutil;
+StartupNotify=true
