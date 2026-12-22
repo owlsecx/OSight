@@ -29,6 +29,10 @@ def _save_hist(hist: List[Dict[str, Any]]) -> None:
 
 
 def _add_hist(query: str, rows: int, saved: str = "") -> None:
+    # Persistent history is opt-in. Explicit clearing remains available.
+    import os
+    if os.environ.get("OSIGHT_SAVE_HISTORY") != "1":
+        return
     hist = _load_hist()
     hist.append({
         "ts":    datetime.now().isoformat()[:19],
