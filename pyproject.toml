@@ -8,7 +8,7 @@ version = "1.0"
 description = "Endpoint visibility & SQL query engine — loads live endpoint data (processes, ports, users, connections, interfaces, env vars, open files, cron, startup items, kernel modules, ARP, DNS, sudoers) into an in-memory SQLite database and queries it with SQL; SQL shell, example queries, table browser, history and full snapshot export"
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "GPL-3.0" }
+license = { text = "GPL-3.0-only" }
 authors = [{ name = "khaled.s.haddad" }]
 dependencies = [
     "psutil",
