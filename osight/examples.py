@@ -20,7 +20,7 @@ EXAMPLES: List[Tuple[str, str]] = [
 
     ("Processes Without Executable Path",
      "SELECT pid, name, cmdline, username "
-     "FROM processes WHERE path = '' OR path IS NULL;"),
+     "FROM processes WHERE path = '' AND pid != 2 AND ppid != 2;"),
 
     ("Listening Ports",
      "SELECT port, protocol, address, process_name, pid, process_path "

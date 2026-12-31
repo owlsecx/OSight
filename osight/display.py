@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List
 
 from .colours import C, color
@@ -7,8 +8,14 @@ from .constants import MAX_COL_W, MAX_ROWS_DISPLAY, _HIGHLIGHT_KEYWORDS
 from .ui import _err, _info, _ok, _warn
 
 def _truncate(val: Any, width: int) -> str:
-    s = str(val) if val is not None else "NULL"
+    s = _clean(val)
     return s[:width - 1] + "…" if len(s) > width else s
+
+
+def _clean(val: Any) -> str:
+    """One line of text: a process may carry control characters in its name."""
+    s = str(val) if val is not None else "NULL"
+    return "".join(c if c.isprintable() else "\\x%02x" % ord(c) if ord(c) < 256 else "?" for c in s)
 
 
 def _print_table(result: Dict[str, Any],
@@ -51,7 +58,7 @@ def _print_table(result: Dict[str, Any],
         for i, val in enumerate(row):
             cell = _truncate(val, MAX_COL_W).ljust(widths[i])
             low  = cell.lower()
-            if any(k in low for k in _HIGHLIGHT_KEYWORDS):
+            if any(k in low for k in _HIGHLIGHT_KEYWORDS) or re.search(r"(?<!\d)4444(?!\d)", low):
                 cell = color(cell, C.RED + C.BOLD)
             else:
                 cell = color(cell, C.WHITE)

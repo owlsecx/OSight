@@ -20,7 +20,7 @@ def show_help() -> None:
   ║  │  system_info         OS, hostname, RAM, uptime        ║
   ║  │  processes           PID, name, cmdline, memory       ║
   ║  │  users               logged-in users                  ║
-  ║  │  listening_ports     TCP ports + owning process       ║
+  ║  │  listening_ports     TCP/UDP ports + owning process   ║
   ║  │  connections         all active network connections   ║
   ║  │  network_interfaces  IP, MAC, bytes sent/recv         ║
   ║  │  env_vars            environment variables            ║
@@ -35,7 +35,7 @@ def show_help() -> None:
   ║  ┌─ SHELL COMMANDS                                       ║
   ║  │  .tables             list all tables with row count  ║
   ║  │  .schema <table>     show table columns & types      ║
-  ║  │  .save [txt|json]    save last result                 ║
+  ║  │  .save [txt|json|html]  save last result              ║
   ║  │  .hist               show recent queries              ║
   ║  │  .clear              clear screen                     ║
   ║  │  .exit / .quit       return to menu                   ║

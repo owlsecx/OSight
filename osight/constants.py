@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import List
 
 TOOL        = "OSight"
-VERSION     = "v1.0"
+VERSION     = "2.0.0"
 DEV         = "khaled.s.haddad"
 SITE        = "owlsec.org"
 YEAR        = "2026"
@@ -13,12 +13,11 @@ HIST_FILE   = Path("osight_history.json")
 MAX_HIST    = 100
 MAX_COL_W   = 45
 MAX_ROWS_DISPLAY = 500
-MAX_OPEN_FILES_PER_PROC = 10
 
 # High-risk keywords for red-highlighting in query output
 _HIGHLIGHT_KEYWORDS = frozenset([
     "nc -e", "bash -i", "base64", "/dev/tcp", "/dev/udp",
-    "powershell", "metasploit", "4444", "msfvenom",
+    "powershell", "metasploit", "msfvenom",
     "wget ", "curl ", "chmod +x", "ncat", "socat",
     "python -c", "perl -e", "ruby -e",
 ])

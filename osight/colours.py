@@ -12,7 +12,7 @@ def _supports_color() -> bool:
     return True
 
 
-_COLOR_ON = _supports_color()
+_COLOR_ON = _supports_color() and "--no-color" not in sys.argv
 
 
 # ─── COLORS ──────────────────────────────────────────────────

@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import getpass
 import sys
 import time
 from pathlib import Path
 from typing import Optional
 
-from . import database as database
 from .actions import action_browser, action_examples, action_history, action_quick, action_shell, action_snapshot
 from .banner import banner
 from .colours import C, color
+from .database import _close_conn, _user
 from .deps import HAVE_PSUTIL
 from .examples import EXAMPLES
 from .help_text import show_help
@@ -24,7 +23,7 @@ def main_menu(output_dir: Optional[Path] = None) -> None:
                     if HAVE_PSUTIL
                     else color("psutil missing — pip install psutil", C.RED))
         hist_n   = len(_load_hist())
-        user_s   = color(getpass.getuser(), C.CYAN)
+        user_s   = color(_user(), C.CYAN)
 
         print(f"  {color('User:', C.DIM)} {user_s}"
               f"  {color('|', C.DIM)}  {psutil_s}"
@@ -74,11 +73,6 @@ def main_menu(output_dir: Optional[Path] = None) -> None:
 
 
 def _close_and_exit() -> None:
-    if database._DB_CONN:
-        try:
-            database._DB_CONN.close()
-        except Exception:
-            pass
-    clear()
+    _close_conn()
     print(color("\n  [✔] OSight closed. owlsec.org  🦉\n", C.CYAN))
     sys.exit(0)

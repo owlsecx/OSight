@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from . import database as database
 from .banner import banner
 from .colours import C, color
-from .database import _get_conn
+from .database import _close_conn, _get_conn
 from .query import _run_query
 from .ui import _err, _ok
 
@@ -13,9 +12,7 @@ def action_self_test() -> int:
     print(color("  ┌─ OFFLINE SANDBOX SELF-TEST", C.YELLOW + C.BOLD))
     print()
     n = 0
-    # Isolate from any prior session DB
-    prev_conn, prev_built = database._DB_CONN, database._DB_BUILT
-    database._DB_CONN, database._DB_BUILT = None, False
+    _close_conn()                               # collect afresh
     try:
         conn = _get_conn()  # builds schema + local collectors
         tables = [r[0] for r in conn.execute(
@@ -30,6 +27,8 @@ def action_self_test() -> int:
         _ok(f"SELECT path OK — cols={result['cols']} rows={len(result['rows'])}"); n += 1
         bad = _run_query("DROP TABLE processes")
         assert bad.get("error"), "mutating SQL should be blocked"
+        for sql in ("DELETE FROM users", "INSERT INTO users VALUES (1,2,3,4,5)", "VACUUM INTO '/tmp/x'", "ATTACH '/tmp/x' AS y"):
+            assert _run_query(sql).get("error"), sql
         _ok(f"Mutating SQL blocked: {bad['error']}"); n += 1
         listed = _run_query(
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
@@ -42,9 +41,4 @@ def action_self_test() -> int:
         _err(f"Self-test failed: {exc}")
         return 1
     finally:
-        try:
-            if database._DB_CONN is not None:
-                database._DB_CONN.close()
-        except Exception:
-            pass
-        database._DB_CONN, database._DB_BUILT = prev_conn, prev_built
+        _close_conn()

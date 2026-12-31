@@ -1,27 +1,23 @@
 from __future__ import annotations
 
-import signal
 import sys
 
-from .cli import main as _main
+from .cli import cli_main
 from .colours import C, color
+from .interrupt import single_interrupt
 from .logging_setup import logger
 from .menu import _close_and_exit
 
 
 def main():
-    signal.signal(
-        signal.SIGINT,
-        lambda _s, _f: (
-            print(color("\n\n  [!] Interrupted — owlsec.org  🦉\n", C.YELLOW)),
-            _close_and_exit(),
-        ),
-    )
+    single_interrupt()
     try:
-        raise SystemExit(_main())
+        raise SystemExit(cli_main())
     except KeyboardInterrupt:
-        _close_and_exit()
+        print(color("\n\n  [!] Interrupted — owlsec.org  🦉\n", C.YELLOW))
+        sys.exit(130)
     except EOFError:
+        print()
         _close_and_exit()
     except Exception as exc:
         logger.exception("Fatal error")

@@ -9,13 +9,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .constants import DEV, REPORT_DIR, SITE, TOOL, VERSION
-from .display import _truncate
+from .database import NOTES
+from .display import _clean
+from .page import query_page
 
 def _build_txt_lines(result: Dict[str, Any], query: str) -> List[str]:
     cols   = result["cols"]
     rrows  = result["rows"]
     widths = [
-        min(50, max(len(c), max((len(str(r[i])) for r in rrows), default=0)))
+        min(200, max(len(c), max((len(_clean(r[i])) for r in rrows), default=0)))
         for i, c in enumerate(cols)
     ]
     lines = [
@@ -33,8 +35,10 @@ def _build_txt_lines(result: Dict[str, Any], query: str) -> List[str]:
     lines.append("  " + "─" * (sum(widths) + len(widths) * 2))
     for row in rrows:
         cells = "  ".join(
-            _truncate(v, 50).ljust(widths[i]) for i, v in enumerate(row))
-        lines.append(f"  {cells}")
+            _clean(v).ljust(widths[i]) for i, v in enumerate(row))
+        lines.append(f"  {cells}".rstrip())
+    if NOTES:
+        lines += ["", "Not readable as this user:"] + [f"  - {n}" for n in NOTES]
     lines += ["", "─" * 62, f"{TOOL}  ·  {DEV}  ·  {SITE}"]
     return lines
 
@@ -46,10 +50,19 @@ def _save_result(result: Dict[str, Any],
     d = output_dir or REPORT_DIR
     d.mkdir(parents=True, exist_ok=True)
     ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = str(d / f"osight_{ts}.{fmt}")
+    path = d / f"osight_{ts}.{fmt}"
+    n = 1
+    while path.exists():                        # two in one second
+        n += 1
+        path = d / f"osight_{ts}_{n}.{fmt}"
+    _write_result(path, result, query)
+    return str(path)
 
-    if fmt == "json":
-        payload = {
+
+def _write_result(path: Path, result: Dict[str, Any], query: str) -> None:
+    """The ending of the name decides the format: .json, .html or text."""
+    if path.suffix == ".json":
+        text = json.dumps({
             "tool":      TOOL,
             "version":   VERSION,
             "author":    DEV,
@@ -58,22 +71,25 @@ def _save_result(result: Dict[str, Any],
             "hostname":  platform.node(),
             "query":     query,
             "rows":      len(result["rows"]),
+            "not_readable": NOTES,
             "results":   [dict(zip(result["cols"], r))
                           for r in result["rows"]],
-        }
-        # Atomic write
-        d2, tmp = str(d), ""
-        try:
-            fd, tmp = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=d2)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, indent=2, ensure_ascii=False)
-            os.replace(tmp, path)
-        except OSError:
-            if tmp and os.path.exists(tmp):
-                os.remove(tmp)
-            raise
+        }, indent=2, ensure_ascii=False)
+    elif path.suffix in (".html", ".htm"):
+        text = query_page(result, query, NOTES)
     else:
-        lines = _build_txt_lines(result, query)
-        Path(path).write_text("\n".join(lines), encoding="utf-8")
+        text = "\n".join(_build_txt_lines(result, query)) + "\n"
+    _write_private(path, text)
 
-    return path
+
+def _write_private(path: Path, text: str) -> None:
+    """The data holds environment variables and command lines: only for the owner."""
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise

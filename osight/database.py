@@ -8,10 +8,9 @@ import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
-from .cmd import _run_cmd
-from .constants import MAX_OPEN_FILES_PER_PROC
+from .cmd import _output_of, _own_env, _start_cmds
 from .deps import HAVE_PSUTIL, psutil
 from .logging_setup import logger
 
@@ -25,9 +24,56 @@ def _get_conn() -> sqlite3.Connection:
         _DB_CONN = sqlite3.connect(":memory:")
         _DB_CONN.row_factory = sqlite3.Row
     if not _DB_BUILT:
+        NOTES.clear()
         _build_tables(_DB_CONN)
         _DB_BUILT = True
     return _DB_CONN
+
+
+def _close_conn() -> None:
+    """Forget the collected data; the next query collects again."""
+    global _DB_CONN, _DB_BUILT
+    if _DB_CONN is not None:
+        _DB_CONN.close()
+    _DB_CONN, _DB_BUILT = None, False
+
+
+# What this user may not read: an empty table must not look like "nothing there".
+NOTES: List[str] = []
+
+
+def _note(text: str) -> None:
+    if text not in NOTES:
+        NOTES.append(text)
+
+
+def _read_lines(path: str) -> List[str]:
+    """Lines of a configuration file without comments and empty lines."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return [s for s in (line.strip() for line in fh) if s and not s.startswith("#")]
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        _note(f"{path}: {exc.strerror or exc}")
+        return []
+
+
+def _files_in(folder: str) -> List[str]:
+    try:
+        return [p for p in (os.path.join(folder, n) for n in sorted(os.listdir(folder))) if os.path.isfile(p)]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        _note(f"{folder}: {exc.strerror or exc}")
+        return []
+
+
+def _user() -> str:
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):                 # a user without an entry in passwd
+        return str(os.getuid())
 
 
 def _exec(cursor: sqlite3.Cursor, sql: str,
@@ -39,9 +85,17 @@ def _exec(cursor: sqlite3.Cursor, sql: str,
         logger.debug("SQL exec error: %s | sql=%s", exc, sql[:80])
 
 
+_COMMANDS = [
+    ["crontab", "-l"], ["ip", "-6", "neigh"],
+]
+
+
 def _build_tables(conn: sqlite3.Connection) -> None:
     """Populate all virtual tables with live endpoint data."""
     cur = conn.cursor()
+    # resolvectl waits for seconds when systemd-resolved does not run
+    resolved = os.path.isdir("/run/systemd/resolve")
+    _start_cmds(_COMMANDS + ([["resolvectl", "status"]] if resolved else []))
 
     # ── system_info ──────────────────────────────────────────
     _exec(cur, """CREATE TABLE system_info (
@@ -64,7 +118,7 @@ def _build_tables(conn: sqlite3.Connection) -> None:
             cpu_n,
             ram_mb,
             platform.python_version(),
-            getpass.getuser(),
+            _user(),
         ))
     except Exception as exc:
         logger.debug("system_info: %s", exc)
@@ -80,9 +134,17 @@ def _build_tables(conn: sqlite3.Connection) -> None:
         attrs = ["pid", "ppid", "name", "exe", "cmdline",
                  "username", "status", "cpu_percent",
                  "memory_info", "create_time", "num_threads"]
+        # the first reading of cpu_percent is always 0: measure a moment
+        for proc in psutil.process_iter(["cpu_percent"]):
+            pass
+        time.sleep(0.3)
+        hidden = 0
         for proc in psutil.process_iter(attrs):
             try:
                 i   = proc.info
+                if i.get("exe") is None:        # not ours: the path may not be read
+                    i["exe"] = "(not readable)"
+                    hidden += 1
                 cmd = " ".join(i["cmdline"]) if i.get("cmdline") else ""
                 mem = round(i["memory_info"].rss / 1024 / 1024, 2) \
                       if i.get("memory_info") else 0.0
@@ -94,7 +156,7 @@ def _build_tables(conn: sqlite3.Connection) -> None:
                     i.get("ppid") or 0,
                     i.get("name") or "",
                     i.get("exe") or "",
-                    cmd[:300],
+                    cmd,
                     i.get("username") or "unknown",
                     i.get("status") or "",
                     i.get("cpu_percent") or 0.0,
@@ -105,6 +167,8 @@ def _build_tables(conn: sqlite3.Connection) -> None:
             except (psutil.NoSuchProcess, psutil.AccessDenied,
                     psutil.ZombieProcess):
                 pass
+        if hidden:
+            _note(f"program path of {hidden} processes of other users")
 
     # ── users ─────────────────────────────────────────────────
     _exec(cur, """CREATE TABLE users (
@@ -126,7 +190,7 @@ def _build_tables(conn: sqlite3.Connection) -> None:
                 pass
     else:
         _exec(cur, "INSERT INTO users VALUES (?,?,?,?,?)", (
-            getpass.getuser(), "", "local",
+            _user(), "", "local",
             datetime.now().strftime("%Y-%m-%d %H:%M:%S"), 0))
 
     # ── listening_ports ───────────────────────────────────────
@@ -146,18 +210,21 @@ def _build_tables(conn: sqlite3.Connection) -> None:
                 pass
         try:
             for c in psutil.net_connections(kind="inet"):
-                if c.status == psutil.CONN_LISTEN:
+                udp = c.type == socket.SOCK_DGRAM
+                if c.status == psutil.CONN_LISTEN or udp and not c.raddr:
+                    if c.pid is None:
+                        _note("owner of some ports and connections (sockets of other users)")
                     name, path = pid_info.get(c.pid or 0, ("unknown", ""))
                     _exec(cur, "INSERT INTO listening_ports VALUES (?,?,?,?,?,?)", (
                         c.pid or 0,
                         c.laddr.port,
-                        "tcp",
+                        "udp" if udp else "tcp",
                         c.laddr.ip,
                         name,
                         path,
                     ))
-        except psutil.AccessDenied:
-            pass
+        except (psutil.Error, OSError) as exc:
+            _note(f"network connections: {exc}")
 
     # ── connections (all active) ──────────────────────────────
     _exec(cur, """CREATE TABLE connections (
@@ -183,10 +250,10 @@ def _build_tables(conn: sqlite3.Connection) -> None:
                         c.raddr.ip if c.raddr else "",
                         c.raddr.port if c.raddr else 0,
                         c.status or "",
-                        "tcp",
+                        "udp" if c.type == socket.SOCK_DGRAM else "tcp",
                     ))
-        except psutil.AccessDenied:
-            pass
+        except (psutil.Error, OSError) as exc:
+            _note(f"network connections: {exc}")
 
     # ── network_interfaces ────────────────────────────────────
     _exec(cur, """CREATE TABLE network_interfaces (
@@ -220,8 +287,8 @@ def _build_tables(conn: sqlite3.Connection) -> None:
 
     # ── env_vars ──────────────────────────────────────────────
     _exec(cur, "CREATE TABLE env_vars (name TEXT, value TEXT)")
-    for k, v in os.environ.items():
-        _exec(cur, "INSERT INTO env_vars VALUES (?,?)", (k, v[:500]))
+    for k, v in _own_env().items():
+        _exec(cur, "INSERT INTO env_vars VALUES (?,?)", (k, v))
 
     # ── open_files ────────────────────────────────────────────
     _exec(cur, """CREATE TABLE open_files (
@@ -236,127 +303,88 @@ def _build_tables(conn: sqlite3.Connection) -> None:
                 pass
         for proc in psutil.process_iter(["pid"]):
             try:
-                for f in proc.open_files()[:MAX_OPEN_FILES_PER_PROC]:
+                for f in proc.open_files():
                     _exec(cur, "INSERT INTO open_files VALUES (?,?,?,?)", (
                         proc.pid,
                         pid_names2.get(proc.pid, ""),
                         f.path,
                         f.fd,
                     ))
-            except (psutil.NoSuchProcess, psutil.AccessDenied,
-                    psutil.ZombieProcess):
+            except psutil.AccessDenied:
+                _note("open files of processes of other users")
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 pass
 
     # ── cron_jobs ─────────────────────────────────────────────
     _exec(cur, "CREATE TABLE cron_jobs (source TEXT, entry TEXT)")
     _cron_dirs = [
         "/etc/crontab",
+        "/etc/anacrontab",
         "/etc/cron.d",
         "/etc/cron.daily",
         "/etc/cron.hourly",
         "/etc/cron.weekly",
         "/etc/cron.monthly",
-        os.path.expanduser("~/.crontab"),
         "/var/spool/cron/crontabs",
     ]
     for cp in _cron_dirs:
-        if os.path.isfile(cp):
-            try:
-                with open(cp, errors="ignore") as fh:
-                    for line in fh:
-                        line = line.strip()
-                        if line and not line.startswith("#"):
-                            _exec(cur, "INSERT INTO cron_jobs VALUES (?,?)",
-                                  (cp, line[:300]))
-            except OSError:
-                pass
-        elif os.path.isdir(cp):
-            try:
-                for fn in sorted(os.listdir(cp)):
-                    fp = os.path.join(cp, fn)
-                    if os.path.isfile(fp):
-                        try:
-                            with open(fp, errors="ignore") as fh:
-                                for line in fh:
-                                    line = line.strip()
-                                    if line and not line.startswith("#"):
-                                        _exec(cur, "INSERT INTO cron_jobs VALUES (?,?)",
-                                              (fp, line[:300]))
-                        except OSError:
-                            pass
-            except OSError:
-                pass
+        for fp in _files_in(cp) if os.path.isdir(cp) else [cp]:
+            for line in _read_lines(fp):
+                _exec(cur, "INSERT INTO cron_jobs VALUES (?,?)", (fp, line))
+    for line in _output_of(["crontab", "-l"]).splitlines():       # the own one can be read this way
+        if line.strip() and not line.strip().startswith("#"):
+            _exec(cur, "INSERT INTO cron_jobs VALUES (?,?)", (f"crontab of {_user()}", line.strip()))
 
     # ── startup_items ─────────────────────────────────────────
     _exec(cur, "CREATE TABLE startup_items (source TEXT, name TEXT, command TEXT)")
     # systemd enabled units
-    out = _run_cmd(["systemctl", "list-unit-files",
-                    "--state=enabled", "--no-legend", "--type=service"])
-    for line in out.splitlines():
-        parts = line.split()
-        if parts:
+    # an enabled service is a link below /etc/systemd (asking systemctl takes seconds)
+    seen = set()
+    for unit in sorted(Path("/etc/systemd/system").glob("*.*/*.service")):
+        if unit.is_symlink() and unit.parent.suffix in (".wants", ".requires", ".upholds") and unit.name not in seen:
+            seen.add(unit.name)
+            lines = _read_lines(str(unit))
+            command = next((s[10:].strip() for s in lines if s.startswith("ExecStart=")), "")
             _exec(cur, "INSERT INTO startup_items VALUES (?,?,?)",
-                  ("systemd", parts[0], parts[1] if len(parts) > 1 else ""))
-    # /etc/rc.local
+                  ("systemd", unit.name, command if lines else "(unit file is missing)"))
     for rc in ("/etc/rc.local", "/etc/rc.d/rc.local"):
-        if os.path.isfile(rc):
-            try:
-                with open(rc, errors="ignore") as fh:
-                    for line in fh:
-                        line = line.strip()
-                        if line and not line.startswith("#"):
-                            _exec(cur, "INSERT INTO startup_items VALUES (?,?,?)",
-                                  (rc, "", line[:300]))
-            except OSError:
-                pass
-    # XDG autostart
-    xdg_dir = os.path.expanduser("~/.config/autostart")
-    if os.path.isdir(xdg_dir):
-        for fn in os.listdir(xdg_dir):
-            if fn.endswith(".desktop"):
-                _exec(cur, "INSERT INTO startup_items VALUES (?,?,?)",
-                      (xdg_dir, fn, ""))
+        for line in _read_lines(rc):
+            _exec(cur, "INSERT INTO startup_items VALUES (?,?,?)", (rc, "", line))
+    # XDG autostart, of the system and of this user
+    for xdg_dir in ("/etc/xdg/autostart", os.path.expanduser("~/.config/autostart")):
+        for fp in _files_in(xdg_dir):
+            if fp.endswith(".desktop"):
+                command = next((s[5:].strip() for s in _read_lines(fp) if s.startswith("Exec=")), "")
+                _exec(cur, "INSERT INTO startup_items VALUES (?,?,?)", (xdg_dir, os.path.basename(fp), command))
 
     # ── loaded_modules ────────────────────────────────────────
     _exec(cur, "CREATE TABLE loaded_modules (name TEXT, size INTEGER, used_by TEXT)")
-    out = _run_cmd(["lsmod"])
-    for line in out.splitlines()[1:]:
+    for line in _read_lines("/proc/modules"):
         parts = line.split()
-        if len(parts) >= 2:
+        if len(parts) >= 4:
             _exec(cur, "INSERT INTO loaded_modules VALUES (?,?,?)", (
-                parts[0],
-                int(parts[1]) if parts[1].isdigit() else 0,
-                parts[3] if len(parts) > 3 else "",
-            ))
+                parts[0], int(parts[1]), parts[3].strip(",-")))
 
     # ── arp_cache ─────────────────────────────────────────────
     _exec(cur, "CREATE TABLE arp_cache (ip TEXT, mac TEXT, iface TEXT)")
-    out = _run_cmd(["arp", "-n"])
-    for line in out.splitlines()[1:]:
+    for line in _read_lines("/proc/net/arp")[1:]:
         parts = line.split()
-        if len(parts) >= 3 and parts[1] not in ("(incomplete)", "Type"):
+        if len(parts) >= 6 and parts[3] != "00:00:00:00:00:00":     # that is an address without an answer
+            _exec(cur, "INSERT INTO arp_cache VALUES (?,?,?)", (parts[0], parts[3], parts[5]))
+    for line in _output_of(["ip", "-6", "neigh"]).splitlines():
+        parts = line.split()
+        if "lladdr" in parts and "dev" in parts:
             _exec(cur, "INSERT INTO arp_cache VALUES (?,?,?)", (
-                parts[0],
-                parts[2] if len(parts) > 2 else "",
-                parts[-1] if len(parts) > 3 else "",
-            ))
+                parts[0], parts[parts.index("lladdr") + 1], parts[parts.index("dev") + 1]))
 
     # ── dns_resolvers ─────────────────────────────────────────
     _exec(cur, "CREATE TABLE dns_resolvers (nameserver TEXT, source TEXT)")
-    resolv = Path("/etc/resolv.conf")
-    if resolv.exists():
-        try:
-            for line in resolv.read_text(errors="ignore").splitlines():
-                line = line.strip()
-                if line.startswith("nameserver"):
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        _exec(cur, "INSERT INTO dns_resolvers VALUES (?,?)",
-                              (parts[1], "/etc/resolv.conf"))
-        except OSError:
-            pass
+    for line in _read_lines("/etc/resolv.conf"):
+        parts = line.split()
+        if parts[0] == "nameserver" and len(parts) >= 2:
+            _exec(cur, "INSERT INTO dns_resolvers VALUES (?,?)", (parts[1], "/etc/resolv.conf"))
     # systemd-resolved
-    out = _run_cmd(["resolvectl", "status"])
+    out = _output_of(["resolvectl", "status"]) if resolved else ""
     for line in out.splitlines():
         if "DNS Servers" in line:
             ips = line.split(":", 1)[-1].strip().split()
@@ -366,23 +394,8 @@ def _build_tables(conn: sqlite3.Connection) -> None:
 
     # ── sudoers ───────────────────────────────────────────────
     _exec(cur, "CREATE TABLE sudoers (source TEXT, entry TEXT)")
-    sudoers_paths = ["/etc/sudoers"]
-    sudoers_d = "/etc/sudoers.d"
-    if os.path.isdir(sudoers_d):
-        sudoers_paths += [
-            os.path.join(sudoers_d, f)
-            for f in sorted(os.listdir(sudoers_d))
-            if os.path.isfile(os.path.join(sudoers_d, f))
-        ]
-    for sp in sudoers_paths:
-        try:
-            with open(sp, errors="ignore") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if line and not line.startswith("#"):
-                        _exec(cur, "INSERT INTO sudoers VALUES (?,?)",
-                              (sp, line[:300]))
-        except (OSError, PermissionError):
-            pass
+    for sp in ["/etc/sudoers", *_files_in("/etc/sudoers.d")]:
+        for line in _read_lines(sp):
+            _exec(cur, "INSERT INTO sudoers VALUES (?,?)", (sp, line))
 
     conn.commit()

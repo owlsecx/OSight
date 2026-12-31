@@ -12,7 +12,7 @@ def _load_hist() -> List[Dict[str, Any]]:
         try:
             data = json.loads(HIST_FILE.read_text(encoding="utf-8"))
             if isinstance(data, list):
-                return data
+                return [h for h in data if isinstance(h, dict) and {"ts", "query", "rows"} <= set(h)]
         except Exception:
             pass
     return []
@@ -20,6 +20,7 @@ def _load_hist() -> List[Dict[str, Any]]:
 
 def _save_hist(hist: List[Dict[str, Any]]) -> None:
     try:
+        HIST_FILE.touch(mode=0o600)
         HIST_FILE.write_text(
             json.dumps(hist[-MAX_HIST:], indent=2, ensure_ascii=False),
             encoding="utf-8",

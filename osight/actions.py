@@ -11,23 +11,24 @@ from typing import Any, Dict, Optional
 from .banner import banner
 from .colours import C, color
 from .constants import REPORT_DIR, TABLES, TOOL, VERSION
-from .database import _get_conn
+from .database import NOTES, _get_conn
 from .deps import HAVE_PSUTIL
 from .display import _print_table
 from .examples import EXAMPLES
 from .history import _add_hist, _load_hist
 from .query import _run_query
-from .save import _build_txt_lines, _save_result
+from .page import snapshot_page
+from .save import _save_result, _write_private, _write_result
 from .ui import SEP, _err, _info, _ok, _prompt, _warn, clear, pause
 
 def _ask_save(result: Dict[str, Any], sql: str,
               output_dir: Optional[Path] = None) -> None:
-    """Prompt user to save result in txt or json."""
+    """Prompt user to save the result."""
     if not result["rows"] or result["error"]:
         return
     print()
-    fmt = _prompt("Save result? (txt / json / n): ", C.YELLOW).lower()
-    if fmt in ("txt", "json"):
+    fmt = _prompt("Save result? (txt / json / html / n): ", C.YELLOW).lower()
+    if fmt in ("txt", "json", "html"):
         try:
             path = _save_result(result, sql, fmt, output_dir)
             _ok(f"Saved → {path}")
@@ -45,6 +46,8 @@ def _load_db_with_spinner(output_dir: Optional[Path] = None) -> None:
     _get_conn()
     _ok(f"Database ready in {time.time() - t0:.2f}s  —  "
         f"{color(str(len(TABLES)), C.WHITE)} tables available.")
+    for note in NOTES:
+        _warn(f"Not readable as this user: {note}")
     print()
 
 
@@ -66,7 +69,7 @@ def action_shell(output_dir: Optional[Path] = None) -> None:
     cmds = [
         (".tables",          "list all tables"),
         (".schema <table>",  "show columns & types"),
-        (".save [txt|json]", "save last result"),
+        (".save [txt|json|html]", "save last result"),
         (".hist",            "show recent queries"),
         (".clear",           "clear screen"),
         (".exit / .quit",    "return to menu"),
@@ -83,7 +86,8 @@ def action_shell(output_dir: Optional[Path] = None) -> None:
     while True:
         try:
             raw = input(color("\n  osight> ", C.CYAN + C.BOLD)).strip()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
+            print()
             break
 
         if not raw:
@@ -116,13 +120,13 @@ def action_shell(output_dir: Optional[Path] = None) -> None:
 
         if low.startswith(".schema"):
             parts = raw.split()
-            tbl   = parts[1] if len(parts) > 1 else ""
+            tbl   = parts[1].strip(";\"'") if len(parts) > 1 else ""
             if not tbl:
                 _warn("Usage: .schema <table>")
                 continue
             try:
                 rows = conn.execute(
-                    f"PRAGMA table_info({tbl})").fetchall()
+                    "SELECT * FROM pragma_table_info(?)", (tbl,)).fetchall()
                 if rows:
                     print()
                     print(color(f"  Schema: {tbl}", C.YELLOW + C.BOLD))
@@ -141,8 +145,9 @@ def action_shell(output_dir: Optional[Path] = None) -> None:
         if low.startswith(".save"):
             parts = raw.split()
             fmt   = parts[1].lower() if len(parts) > 1 else "txt"
-            if fmt not in ("txt", "json"):
-                fmt = "txt"
+            if fmt not in ("txt", "json", "html"):
+                _warn("Usage: .save [txt|json|html]")
+                continue
             if not last_result or last_result["error"]:
                 _warn("No successful result to save.")
                 continue
@@ -334,7 +339,7 @@ def action_history(output_dir: Optional[Path] = None) -> None:
     _info(f"Re-running: {color(sql, C.DIM)}")
     print()
 
-    _get_conn()
+    _load_db_with_spinner(output_dir)
     result = _run_query(sql)
     _print_table(result)
     _ask_save(result, sql, output_dir)
@@ -342,58 +347,69 @@ def action_history(output_dir: Optional[Path] = None) -> None:
 
 
 # ── 6  FULL ENDPOINT SNAPSHOT ─────────────────────────────────
-def action_snapshot(output_dir: Optional[Path] = None) -> None:
+def action_snapshot(output_dir: Optional[Path] = None, ask: bool = True) -> bool:
+    """Write every table; False when something could not be written."""
+    good = True
+    found: Dict[str, Dict[str, Any]] = {}
     banner()
     print(color("  ┌─ FULL ENDPOINT SNAPSHOT", C.YELLOW + C.BOLD))
     print()
     _warn("This queries ALL tables and saves results to disk.")
     print()
 
-    if _prompt("Continue? (y/n): ").lower() != "y":
+    if ask and _prompt("Continue? (y/n): ").lower() != "y":
         pause()
-        return
+        return True
 
     _load_db_with_spinner(output_dir)
 
-    snap_root = output_dir or REPORT_DIR
-    snap_root.mkdir(parents=True, exist_ok=True)
-    ts_str   = datetime.now().strftime("%Y%m%d_%H%M%S")
-    snap_dir = snap_root / f"snapshot_{ts_str}"
-    snap_dir.mkdir()
+    snap_dir = (output_dir or REPORT_DIR) / f"snapshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    try:
+        snap_dir.mkdir(parents=True, mode=0o700)
+    except OSError as exc:
+        _err(f"Cannot create {snap_dir}: {exc.strerror or exc}")
+        if ask:
+            pause()
+        return False
 
     for tbl in TABLES:
         sql    = f"SELECT * FROM {tbl};"
         result = _run_query(sql)
+        found[tbl] = result
         if result["error"] or not result["rows"]:
             _info(f"  {tbl:<26} {color('(empty)', C.DIM)}")
             continue
         path = str(snap_dir / f"{tbl}.txt")
-        lines = _build_txt_lines(result, sql)
         try:
-            Path(path).write_text("\n".join(lines), encoding="utf-8")
+            _write_result(Path(path), result, sql)
             _ok(f"  {tbl:<26} "
                 f"{color(str(len(result['rows'])) + ' rows', C.CYAN)}"
                 f"  → {path}")
         except OSError as exc:
             _err(f"  {tbl}: could not write — {exc}")
+            good = False
 
     # JSON index
     idx_path = snap_dir / "_index.json"
     try:
-        idx_path.write_text(
-            json.dumps({
+        _write_private(
+            idx_path, json.dumps({
                 "tool":      TOOL,
                 "version":   VERSION,
                 "generated": datetime.now().isoformat(),
                 "hostname":  platform.node(),
                 "os":        platform.system(),
-                "tables":    TABLES,
+                "tables":    {n: len(t["rows"]) for n, t in found.items()},
+                "not_readable": NOTES,
             }, indent=2, ensure_ascii=False),
-            encoding="utf-8",
         )
+        _write_private(snap_dir / "_snapshot.html", snapshot_page(found, NOTES))
     except OSError as exc:
         _err(f"Index write failed: {exc}")
+        good = False
 
     print()
-    _ok(f"Snapshot saved → {snap_dir}/")
-    pause()
+    (_ok if good else _err)(f"Snapshot {'saved' if good else 'not complete'} → {snap_dir}/")
+    if ask:
+        pause()
+    return good
